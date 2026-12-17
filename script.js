@@ -41,34 +41,48 @@ function showMessage(title, text) {
  * Querying history per file avoids losing older JPGs when several uploads exist.
  */
 async function findAllUnnumberedJpegs(files) {
+    // Include every non-numbered JPG/JPEG, irrespective of its filename.
     const jpegs = files.filter(file =>
         file.type === "file" &&
         /\.(jpg|jpeg)$/i.test(file.name) &&
         !/^\d+\.(png|jpe?g)$/i.test(file.name)
     );
 
+    // Ask GitHub for the latest commit affecting each image. A timeout or
+    // API error must never cause an image to be omitted from the gallery.
     const dated = await Promise.all(jpegs.map(async file => {
         const path = PICTURES_FOLDER + "/" + file.name;
         const url = "https://api.github.com/repos/" + GITHUB_OWNER + "/" +
             GITHUB_REPO + "/commits?path=" + encodeURIComponent(path) + "&per_page=1";
 
+        let timer;
         try {
+            const controller = new AbortController();
+            timer = setTimeout(() => controller.abort(), 8000);
+
             const response = await fetch(url, {
-                headers: { "Accept": "application/vnd.github+json" }
+                headers: { "Accept": "application/vnd.github+json" },
+                signal: controller.signal
             });
             if (!response.ok) throw new Error("History HTTP " + response.status);
+
             const history = await response.json();
-            const date = history.length
-                ? new Date(history[0].commit.committer.date).getTime()
-                : 0;
-            return { file, date };
+            const rawDate = history.length
+                ? history[0].commit.committer.date
+                : null;
+            const date = rawDate ? new Date(rawDate).getTime() : 0;
+
+            return { file, date: Number.isFinite(date) ? date : 0 };
         } catch (error) {
             console.warn("Could not read upload date for " + file.name, error);
             return { file, date: 0 };
+        } finally {
+            if (timer) clearTimeout(timer);
         }
     }));
 
-    dated.sort((a, b) => b.date - a.date);
+    // Newest upload first. Failed lookups remain included at the end.
+    dated.sort((a, b) => b.date - a.date || a.file.name.localeCompare(b.file.name));
     return dated.map(item => item.file);
 }
 
