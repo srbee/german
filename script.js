@@ -37,62 +37,66 @@ function showMessage(title, text) {
 }
 
 /*
- * Find the most recently uploaded arbitrary-name JPG/JPEG.
- * The commits endpoint is scoped to pictures/, so unrelated
- * changes elsewhere in the repository do not affect the result.
+ * Find every currently present arbitrary-name JPG/JPEG, newest first.
+ * The folder listing tells us which files exist; commit history supplies order.
  */
-async function findNewestUnnumberedJpeg() {
+async function findAllUnnumberedJpegs(files) {
+    const currentJpegs = new Map(
+        files
+            .filter(file =>
+                file.type === "file" &&
+                /\.(jpg|jpeg)$/i.test(file.name) &&
+                !/^\d+\.(png|jpe?g)$/i.test(file.name)
+            )
+            .map(file => [file.name, file])
+    );
+
+    if (currentJpegs.size === 0) return [];
+
     const commitsUrl =
-        `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/commits` +
-        `?path=${encodeURIComponent(PICTURES_FOLDER)}&per_page=20`;
+        \`https://api.github.com/repos/\${GITHUB_OWNER}/\${GITHUB_REPO}/commits\` +
+        \`?path=\${encodeURIComponent(PICTURES_FOLDER)}&per_page=100\`;
 
     const commitsResponse = await fetch(commitsUrl, {
         headers: { "Accept": "application/vnd.github+json" }
     });
-
     if (!commitsResponse.ok) {
-        throw new Error(`Could not read upload history (HTTP ${commitsResponse.status})`);
+        throw new Error(\`Could not read upload history (HTTP \${commitsResponse.status})\`);
     }
 
     const commits = await commitsResponse.json();
+    const ordered = [];
+    const seen = new Set();
 
     for (const commit of commits) {
-        const detailUrl =
-            `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/commits/${commit.sha}`;
+        if (seen.size === currentJpegs.size) break;
 
-        const detailResponse = await fetch(detailUrl, {
-            headers: { "Accept": "application/vnd.github+json" }
-        });
-
+        const detailResponse = await fetch(
+            \`https://api.github.com/repos/\${GITHUB_OWNER}/\${GITHUB_REPO}/commits/\${commit.sha}\`,
+            { headers: { "Accept": "application/vnd.github+json" } }
+        );
         if (!detailResponse.ok) continue;
 
         const detail = await detailResponse.json();
-        const changedJpeg = (detail.files || []).find(file => {
+        for (const changedFile of (detail.files || [])) {
             const prefix = PICTURES_FOLDER + "/";
-            const name = file.filename.startsWith(prefix)
-                ? file.filename.slice(prefix.length)
-                : "";
+            if (!changedFile.filename.startsWith(prefix)) continue;
 
-            return (
-                name &&
-                !/^\d+\.(png|jpe?g)$/i.test(name) &&
-                /\.(jpg|jpeg)$/i.test(name) &&
-                file.status !== "removed"
-            );
-        });
+            const name = changedFile.filename.slice(prefix.length);
+            if (!currentJpegs.has(name) || seen.has(name) || changedFile.status === "removed") {
+                continue;
+            }
 
-        if (changedJpeg) {
-            const name = changedJpeg.filename.slice(PICTURES_FOLDER.length + 1);
-            return {
-                name,
-                download_url:
-                    `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/${BRANCH}/` +
-                    `${PICTURES_FOLDER}/${encodeURIComponent(name).replace(/%2F/gi, "/")}`
-            };
+            ordered.push(currentJpegs.get(name));
+            seen.add(name);
         }
     }
 
-    return null;
+    // Keep older files too, even if they fall outside the fetched history window.
+    for (const [name, file] of currentJpegs) {
+        if (!seen.has(name)) ordered.push(file);
+    }
+    return ordered;
 }
 
 function addPicture(file, index) {
@@ -120,18 +124,17 @@ async function loadPictures() {
         `${PICTURES_FOLDER}?ref=${encodeURIComponent(BRANCH)}`;
 
     try {
-        const [response, newestUnnumbered] = await Promise.all([
-            fetch(apiUrl, {
-                headers: { "Accept": "application/vnd.github+json" }
-            }),
-            findNewestUnnumberedJpeg()
-        ]);
+        const response = await fetch(apiUrl, {
+            headers: { "Accept": "application/vnd.github+json" }
+        });
 
         if (!response.ok) {
             throw new Error(`GitHub returned HTTP ${response.status}`);
         }
 
         const files = await response.json();
+
+        const unnumberedJpegs = await findAllUnnumberedJpegs(files);
 
         const numberedPictures = files
             .filter(file =>
@@ -143,11 +146,7 @@ async function loadPictures() {
         gallery.innerHTML = "";
 
         let index = 0;
-
-        if (newestUnnumbered) {
-            addPicture(newestUnnumbered, index++);
-        }
-
+        unnumberedJpegs.forEach(file => addPicture(file, index++));
         numberedPictures.forEach(file => addPicture(file, index++));
 
         if (index === 0) {
