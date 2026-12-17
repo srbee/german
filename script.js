@@ -43,8 +43,8 @@ function showMessage(title, text) {
 async function findAllUnnumberedJpegs(files) {
     const jpegs = files.filter(file =>
         file.type === "file" &&
-        /\\.(jpg|jpeg)$/i.test(file.name) &&
-        !/^\\d+\\.(png|jpe?g)$/i.test(file.name)
+        /\.(jpg|jpeg)$/i.test(file.name) &&
+        !/^\d+\.(png|jpe?g)$/i.test(file.name)
     );
 
     const dated = await Promise.all(jpegs.map(async file => {
