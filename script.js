@@ -1,48 +1,27 @@
 /*
- * Fun With German
- * Picture Gallery
+ * Fun With German — automatic newest-poster handling
  *
- * File naming system:
- *   001.png  = oldest
- *   002.png
- *   003.png
- *   ...
- *   048.jpg = newest
+ * Numbered files (001.png, 047.png, 048.jpg) remain sorted
+ * by their number, newest number first.
  *
- * The newest (highest-numbered) picture is displayed first.
+ * The newest arbitrarily named JPG/JPEG uploaded to pictures/
+ * is detected from GitHub commit history and displayed above them.
  */
 
 const GITHUB_OWNER = "srbee";
 const GITHUB_REPO = "german";
-
 const PICTURES_FOLDER = "pictures";
 const BRANCH = "main";
 
 const gallery = document.getElementById("gallery");
 
-
-/*
- * Convert a numbered filename such as:
- *   001.png
- *   048.jpg
- *   049.jpeg
- * into its numerical part.
- */
 function getFileNumber(filename) {
     const match = filename.match(/^(\d+)\.(png|jpe?g)$/i);
-
-    if (match) {
-        return parseInt(match[1], 10);
-    }
-
-    return -1;
+    return match ? parseInt(match[1], 10) : -1;
 }
 
-
-/* Display an information/error message. */
 function showMessage(title, text) {
     gallery.innerHTML = "";
-
     const box = document.createElement("div");
     box.className = "message";
 
@@ -57,32 +36,96 @@ function showMessage(title, text) {
     gallery.appendChild(box);
 }
 
+/*
+ * Find the most recently uploaded arbitrary-name JPG/JPEG.
+ * The commits endpoint is scoped to pictures/, so unrelated
+ * changes elsewhere in the repository do not affect the result.
+ */
+async function findNewestUnnumberedJpeg() {
+    const commitsUrl =
+        `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/commits` +
+        `?path=${encodeURIComponent(PICTURES_FOLDER)}&per_page=20`;
 
-/* Load numbered PNG and JPEG files from the GitHub pictures folder. */
-async function loadPictures() {
-    if (
-        GITHUB_OWNER === "YOUR_GITHUB_USERNAME" ||
-        GITHUB_REPO === "YOUR_REPOSITORY_NAME"
-    ) {
-        showMessage(
-            "GitHub setup required",
-            "Please enter your GitHub username and repository name in script.js."
-        );
-        return;
+    const commitsResponse = await fetch(commitsUrl, {
+        headers: { "Accept": "application/vnd.github+json" }
+    });
+
+    if (!commitsResponse.ok) {
+        throw new Error(`Could not read upload history (HTTP ${commitsResponse.status})`);
     }
 
+    const commits = await commitsResponse.json();
+
+    for (const commit of commits) {
+        const detailUrl =
+            `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/commits/${commit.sha}`;
+
+        const detailResponse = await fetch(detailUrl, {
+            headers: { "Accept": "application/vnd.github+json" }
+        });
+
+        if (!detailResponse.ok) continue;
+
+        const detail = await detailResponse.json();
+        const changedJpeg = (detail.files || []).find(file => {
+            const prefix = PICTURES_FOLDER + "/";
+            const name = file.filename.startsWith(prefix)
+                ? file.filename.slice(prefix.length)
+                : "";
+
+            return (
+                name &&
+                !/^\d+\.(png|jpe?g)$/i.test(name) &&
+                /\.(jpg|jpeg)$/i.test(name) &&
+                file.status !== "removed"
+            );
+        });
+
+        if (changedJpeg) {
+            const name = changedJpeg.filename.slice(PICTURES_FOLDER.length + 1);
+            return {
+                name,
+                download_url:
+                    `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/${BRANCH}/` +
+                    `${PICTURES_FOLDER}/${encodeURIComponent(name).replace(/%2F/gi, "/")}`
+            };
+        }
+    }
+
+    return null;
+}
+
+function addPicture(file, index) {
+    const figure = document.createElement("figure");
+    figure.className = "picture-card";
+
+    const image = document.createElement("img");
+    image.src = file.download_url;
+    image.alt = `Fun With German picture ${index + 1}`;
+    image.loading = index === 0 ? "eager" : "lazy";
+    image.decoding = "async";
+
+    const caption = document.createElement("figcaption");
+    caption.className = "picture-number";
+    caption.textContent = file.name;
+
+    figure.appendChild(image);
+    figure.appendChild(caption);
+    gallery.appendChild(figure);
+}
+
+async function loadPictures() {
     const apiUrl =
-        `https://api.github.com/repos/` +
-        `${encodeURIComponent(GITHUB_OWNER)}/` +
-        `${encodeURIComponent(GITHUB_REPO)}/` +
-        `contents/${PICTURES_FOLDER}?ref=${encodeURIComponent(BRANCH)}`;
+        `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/` +
+        `${PICTURES_FOLDER}?ref=${encodeURIComponent(BRANCH)}`;
 
     try {
-        const response = await fetch(apiUrl, {
-            headers: {
-                "Accept": "application/vnd.github+json"
-            }
-        });
+        const [response, newestUnnumbered] = await Promise.all([
+            fetch(apiUrl, {
+                headers: { "Accept": "application/vnd.github+json" }
+            }),
+            findNewestUnnumberedJpeg()
+        ]);
 
         if (!response.ok) {
             throw new Error(`GitHub returned HTTP ${response.status}`);
@@ -90,62 +133,36 @@ async function loadPictures() {
 
         const files = await response.json();
 
-        /*
-         * Accept numbered PNG, JPG and JPEG files.
-         * Examples: 047.png, 048.jpg, 049.jpeg
-         */
-        const pictureFiles = files.filter(file =>
-            file.type === "file" &&
-            /^\d+\.(png|jpe?g)$/i.test(file.name)
-        );
-
-        /*
-         * Sort by filename number, highest first.
-         * This keeps the newest sequentially numbered picture at the top.
-         */
-        pictureFiles.sort((a, b) =>
-            getFileNumber(b.name) - getFileNumber(a.name)
-        );
-
-        if (pictureFiles.length === 0) {
-            showMessage(
-                "No numbered pictures found",
-                `Please put numbered PNG or JPG files such as 001.png, 002.png or 048.jpg inside the "${PICTURES_FOLDER}" folder.`
-            );
-            return;
-        }
+        const numberedPictures = files
+            .filter(file =>
+                file.type === "file" &&
+                /^\d+\.(png|jpe?g)$/i.test(file.name)
+            )
+            .sort((a, b) => getFileNumber(b.name) - getFileNumber(a.name));
 
         gallery.innerHTML = "";
 
-        pictureFiles.forEach((file, index) => {
-            const figure = document.createElement("figure");
-            figure.className = "picture-card";
+        let index = 0;
 
-            const image = document.createElement("img");
-            image.src = file.download_url;
-            image.alt = `Fun With German picture ${index + 1}`;
-            image.loading = index === 0 ? "eager" : "lazy";
-            image.decoding = "async";
+        if (newestUnnumbered) {
+            addPicture(newestUnnumbered, index++);
+        }
 
-            const caption = document.createElement("figcaption");
-            caption.className = "picture-number";
-            caption.textContent = file.name;
+        numberedPictures.forEach(file => addPicture(file, index++));
 
-            figure.appendChild(image);
-            figure.appendChild(caption);
-            gallery.appendChild(figure);
-        });
-
+        if (index === 0) {
+            showMessage(
+                "No pictures found",
+                `Upload numbered PNG/JPG files or an arbitrarily named JPG/JPEG into the "${PICTURES_FOLDER}" folder.`
+            );
+        }
     } catch (error) {
         console.error("Error loading pictures:", error);
-
         showMessage(
             "Could not load pictures",
-            "Please check your GitHub username, repository name, branch, and pictures folder."
+            "Please check the GitHub repository, pictures folder, and GitHub API availability. Reload the page to try again."
         );
     }
 }
 
-
-/* Start the gallery. */
 loadPictures();
